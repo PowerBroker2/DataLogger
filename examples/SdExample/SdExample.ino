@@ -1,84 +1,56 @@
-#include "DataLogger.h"
-#include "SdFat.h"
+#include <DataLogger.h>
 
-#ifdef SDCARD_SS_PIN
-const uint8_t SD_CS_PIN = SDCARD_SS_PIN;
-#endif
-
-#define SPI_CLOCK SD_SCK_MHZ(50)
-#define SD_CONFIG SdioConfig(FIFO_SDIO)
-
-using namespace log_space;
-
-SdLogger mySdLog;
-
-/* Fixed buffers (avoid malloc on embedded) */
-char filePath[MAX_FILE_PATH_LEN + 1] = {0};
-char tempPath[MAX_FILE_PATH_LEN + 1] = {0};
-
-/* Example helper */
-bool writeComment(uint32_t sysUsCounter, const char* comment)
-{
-    mySdLog.resetMessageIndex();
-
-    if (mySdLog.getLogType() == CSV)
-    {
-        mySdLog.addIntStrMessageField(0);
-        mySdLog.addDelimiter();
-        mySdLog.addUIntStrMessageField(sysUsCounter);
-        mySdLog.addDelimiter();
-        mySdLog.addMessageFieldPtr(comment, strlen(comment));
-        mySdLog.addDelimiter();
-        mySdLog.addChecksumMessageField();
-        mySdLog.addNewline();
-    }
-    else
-    {
-        mySdLog.addMessageField(PREAMBLE);
-        mySdLog.addMessageField((uint8_t)0);
-        mySdLog.addMessageField(sysUsCounter);
-        mySdLog.addMessageFieldPtr(comment, strlen(comment));
-        mySdLog.addChecksumMessageField();
-    }
-
-    return mySdLog.finishUpMessage();
-}
+SdLogger logger;
+uint32_t lastRecord;
+uint32_t lastSync;
+bool ready;
 
 void setup()
 {
     Serial.begin(115200);
-    while (!Serial) {}
+#if defined(ARDUINO_TEENSY41) || defined(ARDUINO_TEENSY40) || defined(ARDUINO_TEENSY36)
+    ready = logger.beginChecked(SdioConfig(FIFO_SDIO), "logs/example.csv");
+#else
+    ready = logger.beginChecked(SdSpiConfig(SS, SHARED_SPI), "logs/example.csv");
+#endif
+    if (!ready)
+    {
+        Serial.print("SD open status: ");
+        Serial.println(static_cast<unsigned int>(logger.lastStatus()));
+    }
 
-    Serial.println("Logger example starting");
-
-    /* Build file path: /logs/test/test.txt */
-    join("logs", "test", tempPath, sizeof(tempPath));
-    join(tempPath, "test.txt", filePath, sizeof(filePath));
-
-    Serial.print("Log path: ");
-    Serial.println(filePath);
-
-    /* Initialize SD output */
-    mySdLog.begin(SD_CONFIG, filePath);
-
-    if (!mySdLog.isConnected())
-        Serial.println("SD logging not connected");
-    else
-        Serial.println("SD logging ready");
+    lastRecord = lastSync = millis();
 }
 
 void loop()
 {
-    /* CSV → SD */
-    mySdLog.setLogType(CSV);
-    writeComment(micros(), "CSV to SD");
-    Serial.println("Logged CSV Line to SD");
-    mySdLog.flush();
+    if (!ready)
+        return;
+    const uint32_t now = millis();
+    if (now - lastRecord < 100)
+        return;
+    lastRecord = now;
 
-    /* Binary → SD */
-    // myLog.setLogType(BINARY);
-    // writeComment(micros(), "Binary to SD");
-    // myLog.flush();
+    if (logger.pendingBytes() >= log_space::BUFF_SIZE)
+    {
+        logger.writePending();
+        if (logger.lastStatus() != log_space::Status::Ok)
+            return;
+    }
 
-    delay(1000);
+    logger.resetMessageIndex();
+    if (logger.addUIntStrMessageField(micros()) &&
+        logger.addDelimiter() && logger.addCsvText("SD sample") &&
+        logger.addDelimiter() && logger.addChecksumMessageField() && logger.addNewline())
+        logger.commitMessage();
+
+    if (now - lastSync >= 1000)
+    {
+        lastSync = now;
+        if (!logger.sync())
+        {
+            Serial.print("SD sync status: ");
+            Serial.println(static_cast<unsigned int>(logger.lastStatus()));
+        }
+    }
 }

@@ -1,81 +1,154 @@
-#include "Arduino.h"
-#include "SdFat.h"
 #include "SdLogger.h"
-#include "sdutils.h"
 
-SdLogger::~SdLogger()
+#include <string.h>
+
+using log_space::Status;
+
+namespace
 {
-    end();
+bool copyPath(const char* path, char (&copy)[log_space::MAX_FILE_PATH_LEN + 1])
+{
+    if (!path)
+        return false;
+    size_t length = 0;
+    while (length < sizeof(copy) && path[length] != '\0')
+        ++length;
+    if (length == 0 || length == sizeof(copy) || path[length - 1] == '/')
+        return false;
+
+    const char* name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        return false;
+    memcpy(copy, path, length + 1);
+    return true;
+}
 }
 
-void SdLogger::begin(const SdioConfig& _sdConfig,
-                     const char*       _filePath)
+SdLogger::~SdLogger() { end(); }
+void SdLogger::begin(const SdioConfig& config, const char* path) { beginChecked(config, path); }
+void SdLogger::end() { endChecked(); }
+void SdLogger::setLogFilePath(const char* path) { openLogFile(path); }
+char* SdLogger::getLogFilePath() { return filePath; }
+void SdLogger::setAppend(bool enabled) { append = enabled; }
+
+template<typename Config>
+bool SdLogger::mountAndOpen(const Config& config, const char* path)
 {
-    end();
-
-    if (!sd.begin(_sdConfig))
-        return;
-
-    setLogFilePath(_filePath);
-}
-
-void SdLogger::end()
-{
-    buffIndex    = 0;
-    messageIndex = 0;
-
-    if (logFile.isOpen())
+    char target[sizeof(filePath)];
+    if (!copyPath(path, target))
     {
-        logFile.sync();
-        logFile.close();
+        status = Status::InvalidArgument;
+        return false;
+    }
+    if (!endChecked())
+        return false;
+
+    sdReady = sd.begin(config);
+    if (!sdReady)
+    {
+        status = Status::MountFailed;
+        return false;
+    }
+    return openLogFile(target);
+}
+
+bool SdLogger::beginChecked(const SdioConfig& config, const char* path) { return mountAndOpen(config, path); }
+bool SdLogger::beginChecked(const SdSpiConfig& config, const char* path) { return mountAndOpen(config, path); }
+
+bool SdLogger::openLogFile(const char* path)
+{
+    char target[sizeof(filePath)];
+    if (!copyPath(path, target))
+    {
+        status = Status::InvalidArgument;
+        return false;
+    }
+    if (!sdReady)
+    {
+        status = Status::NotConnected;
+        return false;
     }
 
+    char directory[sizeof(dirPath)];
+    dirname(target, directory, sizeof(directory));
+    if (!mkdir(sd, directory))
+    {
+        status = Status::OpenFailed;
+        return false;
+    }
+    if (!endChecked())
+        return false;
+
+    if (!logFile.open(&sd, target, O_WRONLY | O_CREAT | (append ? O_AT_END : O_TRUNC)))
+    {
+        status = Status::OpenFailed;
+        return false;
+    }
+
+    strcpy(filePath, target);
+    strcpy(dirPath, directory);
+    _isConnected = true;
+    return true;
+}
+
+bool SdLogger::endChecked()
+{
+    if (_isConnected && !sync())
+        return false;
+    if (logFile.isOpen() && !logFile.close())
+    {
+        _isConnected = logFile.isOpen();
+        status = Status::CloseFailed;
+        return false;
+    }
+
+    discardPending();
     _isConnected = false;
+    return true;
 }
 
-void SdLogger::setLogFilePath(const char* _filePath)
+LoggerBase::WriteResult SdLogger::writeFile(const char* data, size_t count)
 {
-    end();
+    if (!logFile.isOpen())
+        return {0, Status::WriteFailed};
 
-    if (!_filePath)
-        return;
+    const uint64_t position = logFile.curPosition();
+    logFile.clearWriteError();
+    const size_t reported = logFile.write(data, count);
+    const bool failed = logFile.getWriteError();
+    if (reported == count && !failed)
+        return {reported, Status::Ok};
 
-    size_t len = strlen(_filePath);
-    if (len > log_space::MAX_FILE_PATH_LEN)
-        return;
-
-    strncpy(filePath, _filePath, sizeof(filePath));
-    filePath[sizeof(filePath) - 1] = '\0';
-
-    dirname(filePath, dirPath, sizeof(dirPath));
-
-    if (!sd.exists(dirPath))
-        mkdir(sd, dirPath);
-
-    if (append)
-        _isConnected = logFile.open(filePath, O_WRONLY | O_CREAT | O_AT_END);
-    else
-        _isConnected = logFile.open(filePath, O_WRONLY | O_CREAT | O_TRUNC);
+    // SdFat can return zero on failure after advancing through a successful prefix.
+    const uint64_t current = logFile.curPosition();
+    const uint64_t advanced = current >= position ? current - position : 0;
+    if (reported > count || advanced > count)
+        return {0, Status::WriteFailed};
+    const size_t accepted = reported > advanced ? reported : static_cast<size_t>(advanced);
+    return {accepted, failed || accepted == 0 ? Status::WriteFailed : Status::ShortWrite};
 }
 
-char* SdLogger::getLogFilePath()
+int SdLogger::flushForSpace()
 {
-    return filePath;
+    return drain([this](const char* data, size_t count) { return writeFile(data, count); }, false);
+}
+
+int SdLogger::writePending()
+{
+    return drain([this](const char* data, size_t count) { return writeFile(data, count); }, true);
 }
 
 int SdLogger::flush()
 {
-    if (buffIndex == 0)
-        return 0;
+    const int total = writePending();
+    if (status == Status::Ok && (!logFile.isOpen() || !logFile.sync()))
+        status = Status::SyncFailed;
+    return total;
+}
 
-    int output = buffIndex;
-
-    if (!_isConnected || !logFile.isOpen())
-        return 0;
-
-    logFile.write(buff, buffIndex);
-    logFile.sync();
-
-    buffIndex = 0;
-    return output;
+bool SdLogger::sync()
+{
+    flush();
+    return status == Status::Ok;
 }

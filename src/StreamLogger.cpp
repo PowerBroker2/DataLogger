@@ -1,38 +1,42 @@
-#include "Arduino.h"
-#include "SdFat.h"
 #include "StreamLogger.h"
-#include "sdutils.h"
 
-StreamLogger::~StreamLogger()
+using log_space::Status;
+
+StreamLogger::~StreamLogger() { end(); }
+void StreamLogger::begin(Stream& target) { beginChecked(target); }
+void StreamLogger::end() { endChecked(); }
+
+bool StreamLogger::beginChecked(Stream& target)
 {
-    end();
-}
-
-void StreamLogger::begin(Stream& _stream)
-{
-    end();
-
-    stream       = &_stream;
+    if (!endChecked())
+        return false;
+    stream = &target;
     _isConnected = true;
+    return true;
 }
 
-void StreamLogger::end()
+bool StreamLogger::endChecked()
 {
-    buffIndex    = 0;
-    messageIndex = 0;
-    stream       = nullptr;
+    if (_isConnected)
+    {
+        flush();
+        if (status != Status::Ok)
+            return false;
+    }
+
+    discardPending();
+    stream = nullptr;
     _isConnected = false;
+    return true;
 }
 
-int StreamLogger::flush()
+int StreamLogger::drainStream(bool all)
 {
-    if (!stream || buffIndex == 0)
-        return 0;
-
-    int output = buffIndex;
-
-    stream->write(buff, buffIndex);
-
-    buffIndex = 0;
-    return output;
+    return drain([this](const char* data, size_t count) -> WriteResult
+    {
+        return {stream->write(reinterpret_cast<const uint8_t*>(data), count), Status::Ok};
+    }, all);
 }
+
+int StreamLogger::flush() { return drainStream(true); }
+int StreamLogger::flushForSpace() { return drainStream(false); }

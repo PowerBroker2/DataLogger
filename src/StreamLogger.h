@@ -1,47 +1,55 @@
 #pragma once
-#include "Arduino.h"
-#include "SdFat.h"
-#include "Base.h"
-#include "Utils.h"
-#include "sdutils.h"
 
-/**
- * @brief Logger that writes to any Arduino Stream (e.g., Serial, HardwareSerial, SoftwareSerial).
- * 
- * Implements LoggerBase interface for logging messages to a Stream instead of a file.
+/** @file StreamLogger.h
+ *  @brief DataLogger sink for an Arduino Stream.
  */
+
+#include "Base.h"
+
+/** @brief Ordered buffered logger for any Arduino Stream. */
 class StreamLogger : public LoggerBase
 {
 public:
-    /** Default constructor */
-     StreamLogger() = default;
-
-    /** Destructor; ensures logging session is ended */
+    /** @brief Construct a disconnected Stream logger. */
+    StreamLogger() = default;
+    /** @brief Make a best-effort drain. The attached Stream must still exist. */
     ~StreamLogger() override;
 
-    /**
-     * @brief Begin logging to the specified stream.
-     * 
-     * Ends any previous logging session.
-     * 
-     * @param _stream Reference to the Stream object to log to
-     */
-    void begin(Stream& _stream);
+    StreamLogger(const StreamLogger&) = delete;
+    StreamLogger& operator=(const StreamLogger&) = delete;
 
-    /**
-     * @brief End the logging session.
-     * 
-     * Resets buffers and internal state.
+    /** @brief Attach a Stream using the legacy setup API.
+     *  @param target Stream that must outlive this logging session.
      */
+    void begin(Stream& target);
+
+    /** @brief Attach a Stream after draining any previous session.
+     *  @param target Stream that must outlive this logging session.
+     *  @return True if attached. A failed drain preserves the old session for retry.
+     */
+    bool beginChecked(Stream& target);
+
+    /** @brief Attempt to drain and detach. Check lastStatus() or use endChecked(). */
     void end() override;
 
-    /**
-     * @brief Flush the internal buffer to the Stream.
-     * 
-     * @return Number of bytes written
+    /** @brief Drain all committed bytes before detaching.
+     *  @return True when finished. A short write leaves the session attached and preserves the remainder.
+     */
+    bool endChecked();
+
+    /** @brief Write committed bytes to the attached Stream.
+     *  @return Number of bytes accepted. A short write leaves the remaining bytes queued.
      */
     int flush() override;
 
 protected:
-    Stream* stream; /**< Pointer to the target Stream for logging */
+    /** @brief Drain a full block during legacy record completion.
+     *  @return Number of bytes accepted by the Stream.
+     */
+    int flushForSpace() override;
+
+    Stream* stream = nullptr; ///< Non-owning pointer to the active Stream.
+
+private:
+    int drainStream(bool all);
 };

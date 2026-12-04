@@ -1,86 +1,65 @@
 #pragma once
+
+/** @file sdutils.h
+ *  @brief Bounded SD path and filename helpers.
+ */
+
 #include <Arduino.h>
 #include <SdFat.h>
 
-/**
- * @brief Join two path components with a '/' if needed.
- *
- * Safely concatenates a base path and an additional path component.
- * If the base path already ends with '/', no extra slash is inserted.
- * The result is always null-terminated (subject to outSize).
- *
- * @param path     Base path (e.g. "/logs")
- * @param add      Path component to append (e.g. "data.csv")
- * @param out      Output buffer to receive the joined path
- * @param outSize  Size of the output buffer in bytes
+/** @brief Join two path components.
+ *  @param path Base path.
+ *  @param add Component to append.
+ *  @param out Destination. It may equal either input if the other input is independent.
+ *  @param outSize Destination capacity including the terminator.
+ *  @return True if the complete path fits. A shorter destination receives a terminated prefix.
  */
-void join(const char   path[],
-          const char   add[],
-                char   out[],
-                size_t outSize);
+bool joinPath(const char* path, const char* add, char* out, size_t outSize);
 
-/**
- * @brief Extract the filename portion of a path.
- *
- * Copies the last path component (after the final '/') into @p out.
- * Trailing slashes are ignored.
- *
- * @param path     Full path string
- * @param out      Output buffer to receive the basename
- * @param outSize  Size of the output buffer in bytes
+/** @brief Join two components using the legacy interface.
+ *  @param path Base path.
+ *  @param add Component to append.
+ *  @param out Destination buffer.
+ *  @param outSize Destination capacity including the terminator.
  */
-void basename(const char   path[],
-                    char   out[],
-                    size_t outSize);
+void join(const char* path, const char* add, char* out, size_t outSize);
 
-/**
- * @brief Extract the directory portion of a path.
- *
- * Copies the directory portion of @p path into @p out.
- * If no directory separator is present, "." is returned.
- *
- * @param path     Full path string
- * @param out      Output buffer to receive the directory name
- * @param outSize  Size of the output buffer in bytes
+/** @brief Extract the last component after removing trailing separators.
+ *  @param path Source path. A path consisting entirely of separators has an empty basename.
+ *  @param out Destination. It may overlap path.
+ *  @param outSize Destination capacity including the terminator.
  */
-void dirname(const char   path[],
-                   char   out[],
-                   size_t outSize);
+void basename(const char* path, char* out, size_t outSize);
 
-/**
- * @brief Create a directory on the SD card if it does not already exist.
- *
- * Checks whether the directory exists and attempts to create it if not.
- *
- * @param _sd   Reference to an initialized SdFs object
- * @param path  Directory path to create
- *
- * @return true if the directory exists or was successfully created,
- *         false otherwise
+/** @brief Extract the parent directory, or "." for a relative leaf.
+ *  @param path Source path.
+ *  @param out Destination. It may overlap path.
+ *  @param outSize Destination capacity including the terminator.
  */
-bool mkdir(SdFs& _sd,
-           const char path[]);
+void dirname(const char* path, char* out, size_t outSize);
 
-/**
- * @brief Generate a unique filename on the SD card.
- *
- * If the provided file path already exists, a numeric suffix of the
- * form "(N)" is inserted before the file extension until a non-existent
- * filename is found.
- *
- * Example:
- *   - "log.csv"   → "log.csv"
- *   - "log.csv"   → "log(1).csv"
- *   - "log.csv"   → "log(2).csv"
- *
- * @param _sd        Reference to an initialized SdFs object
- * @param _logFile   Reference to an FsFile object (not opened by this function)
- * @param _filePath  Desired file path
- * @param out        Output buffer to receive the unique file path
- * @param outSize    Size of the output buffer in bytes
+/** @brief Ensure that a directory exists, including missing parents.
+ *  @param sd Mounted filesystem.
+ *  @param path Directory path.
+ *  @return True if the path is a directory or was successfully created.
  */
-void uniqueFileName(      SdFs&   _sd,
-                          FsFile& _logFile,
-                    const char    _filePath[],
-                          char    out[],
-                          size_t  outSize);
+bool mkdir(SdFs& sd, const char* path);
+
+/** @brief Find an unused path, adding "(N)" before the last extension as needed.
+ *  @param sd Mounted filesystem.
+ *  @param path Desired path. A leading dot in a filename is part of the stem.
+ *  @param out Destination. It may equal path.
+ *  @param outSize Destination capacity including the terminator.
+ *  @return True if a candidate fits and is unused. Failure clears a writable destination.
+ *  @details Checks the original name and up to 9999 numbered variants. It does not reserve the result.
+ */
+bool findUniqueFileName(SdFs& sd, const char* path, char* out, size_t outSize);
+
+/** @brief Find an unused path using the legacy interface.
+ *  @param sd Mounted filesystem.
+ *  @param logFile Retained for compatibility. The file is not opened or changed.
+ *  @param path Desired path.
+ *  @param out Destination for the result, or an empty string on failure.
+ *  @param outSize Destination capacity including the terminator.
+ */
+void uniqueFileName(SdFs& sd, FsFile& logFile, const char* path, char* out, size_t outSize);

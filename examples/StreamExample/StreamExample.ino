@@ -1,66 +1,34 @@
-#include "DataLogger.h"
+#include <StreamLogger.h>
 
-using namespace log_space;
-
-/* Stream logger instead of SD logger */
-StreamLogger myStreamLog;
-
-/* Example helper */
-bool writeComment(uint32_t sysUsCounter, const char* comment)
-{
-    myStreamLog.resetMessageIndex();
-
-    if (myStreamLog.getLogType() == CSV)
-    {
-        myStreamLog.addIntStrMessageField(0);
-        myStreamLog.addDelimiter();
-        myStreamLog.addUIntStrMessageField(sysUsCounter);
-        myStreamLog.addDelimiter();
-        myStreamLog.addMessageFieldPtr(comment, strlen(comment));
-        myStreamLog.addDelimiter();
-        myStreamLog.addChecksumMessageField();
-        myStreamLog.addNewline();
-    }
-    else
-    {
-        myStreamLog.addMessageField(PREAMBLE);
-        myStreamLog.addMessageField((uint8_t)0);
-        myStreamLog.addMessageField(sysUsCounter);
-        myStreamLog.addMessageFieldPtr(comment, strlen(comment));
-        myStreamLog.addChecksumMessageField();
-    }
-
-    return myStreamLog.finishUpMessage();
-}
+StreamLogger logger;
+uint32_t lastRecord;
 
 void setup()
 {
     Serial.begin(115200);
-    while (!Serial) {}
-
-    Serial.println("Stream Logger example starting");
-
-    /* Initialize Stream output (Serial in this example) */
-    myStreamLog.begin(Serial);
-
-    if (!myStreamLog.isConnected())
-        Serial.println("Stream logging not connected");
-    else
-        Serial.println("Stream logging ready");
+    logger.beginChecked(Serial);
+    lastRecord = millis();
 }
 
 void loop()
 {
-    /* CSV → Stream */
-    myStreamLog.setLogType(CSV);
-    writeComment(micros(), "CSV to Stream");
-    Serial.println("Logged CSV Line to Stream");
-    myStreamLog.flush();
+    const uint32_t now = millis();
+    if (!Serial || now - lastRecord < 1000)
+        return;
+    lastRecord = now;
 
-    /* Binary → Stream */
-    // myStreamLog.setLogType(BINARY);
-    // writeComment(micros(), "Binary to Stream");
-    // myStreamLog.flush();
+    // Drain an earlier short write before generating another record.
+    if (logger.pendingBytes() != 0)
+    {
+        logger.flush();
+        if (logger.lastStatus() != log_space::Status::Ok)
+            return;
+    }
 
-    delay(1000);
+    logger.resetMessageIndex();
+    if (logger.addUIntStrMessageField(micros()) &&
+        logger.addDelimiter() && logger.addCsvText("USB, sample") &&
+        logger.addDelimiter() && logger.addChecksumMessageField() &&
+        logger.addNewline() && logger.commitMessage())
+        logger.flush();
 }
